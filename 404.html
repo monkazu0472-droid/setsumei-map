@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>ページがありません</title>
+</head>
+<body style="font-family:sans-serif;padding:24px">
+<p>ページがありません。<a id="top" href="/">入口へ</a></p>
+<script>
+// 鍵を開ける係（sw.js）がまだいない端末で地図の画面を直接開いたときは、合い言葉の入口へ戻す
+(function () {
+  const base = location.pathname.replace(/^(\/[^/]+\/).*$/, '$1');
+  document.getElementById('top').href = base;
+  if (/^\/[^/]+\/app\//.test(location.pathname)) { location.replace(base); }
+})();
+</script>
+</body>
+</html>

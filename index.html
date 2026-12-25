@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<title>合い言葉の入力</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 20px; font-family: -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; color: #1d242c; background: #e9eef3; }
+  main { width: min(400px, 100%); padding: 28px 24px 22px; background: #fff; border-radius: 16px; box-shadow: 0 6px 24px rgba(16, 24, 40, 0.14); }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  p { margin: 0 0 16px; font-size: 14.5px; line-height: 1.7; color: #475467; }
+  label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 700; }
+  .row { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; height: 48px; padding: 0 14px; font: inherit; font-size: 17px; border: 1px solid #98a2b3; border-radius: 10px; }
+  button { height: 48px; font: inherit; font-size: 15px; border: 0; border-radius: 10px; cursor: pointer; }
+  #peek { flex: none; padding: 0 12px; color: #475467; background: #eef1f5; }
+  #go { width: 100%; margin-top: 14px; font-size: 16.5px; font-weight: 700; color: #fff; background: #1d6fb5; }
+  #go:disabled { background: #98a2b3; }
+  :is(input, button):focus-visible { outline: 3px solid #f0a34a; outline-offset: 2px; }
+  #say { min-height: 24px; margin: 14px 0 0; font-size: 14.5px; font-weight: 700; color: #344054; }
+  #say.bad { color: #b42318; }
+</style>
+</head>
+<body>
+<main>
+  <h1>合い言葉を入れてください</h1>
+  <p>非公式の説明資料です。合い言葉を知っている人だけが見られます。一度入れると、この端末では次から入れなくても開きます。</p>
+  <form id="form">
+    <label for="word">合い言葉</label>
+    <div class="row">
+      <input id="word" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
+      <button type="button" id="peek" aria-pressed="false">見せる</button>
+    </div>
+    <button type="submit" id="go">開く</button>
+  </form>
+  <p id="say" role="status"></p>
+</main>
+<script>
+(function () {
+  const $ = function (id) { return document.getElementById(id); }, word = $('word'), go = $('go');
+  const say = function (t, bad) { $('say').textContent = t; $('say').className = bad ? 'bad' : ''; };
+  const bytes = function (b64) { return Uint8Array.from(atob(b64), function (c) { return c.charCodeAt(0); }); };
+  $('peek').onclick = function () { const on = word.type === 'password'; word.type = on ? 'text' : 'password'; this.textContent = on ? '隠す' : '見せる'; this.setAttribute('aria-pressed', on ? 'true' : 'false'); word.focus(); };
+
+  // 鍵は、この端末の中（IndexedDB）にだけ置く。取り出して見ることはできない形にしてある
+  function db(mode, fn) {
+    return new Promise(function (ok, ng) {
+      const r = indexedDB.open('sealed-map', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('keys'); };
+      r.onerror = function () { ng(r.error); };
+      r.onsuccess = function () { const t = r.result.transaction('keys', mode), q = fn(t.objectStore('keys')); t.oncomplete = function () { r.result.close(); ok(q.result); }; t.onerror = t.onabort = function () { r.result.close(); ng(t.error); }; };
+    });
+  }
+  const open = function (key, lock) { const b = bytes(lock.check); return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12) }, key, b.slice(12)).then(function () { return true; }, function () { return false; }); };
+  async function derive(text, lock) {
+    const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode(text), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(lock.salt), iterations: lock.iter }, raw, 256);
+    const main = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('enc') }, main, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  }
+  const getLock = function () { return fetch('lock.json', { cache: 'no-store' }).then(function (r) { if (!r.ok) { throw new Error('lock ' + r.status); } return r.json(); }); };
+  async function enter() {
+    say('開いています…（はじめてのときは少し時間がかかります）');
+    const reg = await navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' });
+    await navigator.serviceWorker.ready;
+    const w = reg.active || reg.waiting || reg.installing;
+    if (w && w.state !== 'activated') { await new Promise(function (ok) { w.addEventListener('statechange', function () { if (w.state === 'activated') { ok(); } }); setTimeout(ok, 4000); }); }
+    location.replace('app/index.html');
+  }
+
+  if (!window.isSecureContext || !crypto.subtle || !('serviceWorker' in navigator) || !('DecompressionStream' in window) || !window.indexedDB) {
+    say('このブラウザでは開けません。iPhone は iOS 16.4 以上の Safari、Android は新しい Chrome で開いてください。プライベートブラウズ（シークレット）のときは、ふつうの画面で開き直してください。', true);
+    go.disabled = word.disabled = true;
+    return;
+  }
+  // 前に入れた合い言葉が今も合っていれば、そのまま開く
+  (async function () {
+    try {
+      const key = await db('readonly', function (s) { return s.get('enc'); });
+      if (!key) { return; }
+      go.disabled = true; say('開いています…');
+      if (await open(key, await getLock())) { await enter(); return; }
+      await db('readwrite', function (s) { return s.delete('enc'); });
+      say('合い言葉が変わりました。新しい合い言葉を入れてください。');
+    } catch (e) { console.error(e); say('うまく開けませんでした。電波の良い所で、もう一度「開く」を押してください。', true); }
+    go.disabled = false;
+  })();
+  $('form').onsubmit = async function (e) {
+    e.preventDefault();
+    const text = word.value.normalize('NFKC').trim().toLowerCase();
+    if (!text) { return; }
+    go.disabled = true; say('確かめています…');
+    try {
+      const lock = await getLock(), key = await derive(text, lock);
+      if (!await open(key, lock)) { say('合い言葉が違います。', true); word.select(); return; }
+      await db('readwrite', function (s) { return s.put(key, 'enc'); });
+      word.value = '';
+      await enter();
+    } catch (err) { console.error(err); say('うまく開けませんでした。電波の良い所で、もう一度「開く」を押してください。', true); } finally { go.disabled = false; }
+  };
+})();
+</script>
+</body>
+</html>
