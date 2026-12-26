@@ -60,7 +60,9 @@ function ready(fresh) {
   return loading;
 }
 // 入口の画面からの「開けられる？」に答える
+const partsNow = new Map();   // 読んでいる途中の動画の区切り → 取りやめる係
 self.addEventListener('message', function (e) {
+  if (e.data && e.data.stop) { const one = partsNow.get(e.data.stop); if (one) { one.abort(); } return; }   // 先の時刻へ飛んだので、前の分の通信を止める（app.js の jump）
   if (e.data !== 'ready?' || !e.ports[0]) { return; }
   e.waitUntil(ready(true).then(function (s) { e.ports[0].postMessage({ ok: !!s, why: s ? '' : why }); }, function (err) { e.ports[0].postMessage({ ok: false, why: 'S3 ' + String(err && err.message || err).slice(0, 60) }); }));
 });
@@ -78,9 +80,14 @@ async function serve(path, isPage, e) {
   let body = null;
   if (hit) { try { body = await unseal(s.key, await hit.arrayBuffer(), f[2]); } catch (e) { await c.delete(url); } }
   if (!body) {
-    const r = await fetch(url, { cache: 'no-store' });
-    if (!r.ok) { return new Response('', { status: r.status === 404 ? 503 : r.status }); }
-    const buf = await r.arrayBuffer();
+    const one = new AbortController(), video = path.startsWith('data/video/');
+    if (video) { partsNow.set(path, one); }
+    let buf;
+    try {
+      const r = await fetch(url, { cache: 'no-store', signal: one.signal });
+      if (!r.ok) { return new Response('', { status: r.status === 404 ? 503 : r.status }); }
+      buf = await r.arrayBuffer();
+    } finally { if (partsNow.get(path) === one) { partsNow.delete(path); } }
     body = await unseal(s.key, buf, f[2]);
     // 覚え終わるまで、この係を眠らせない（途中で止まると、次に開いたときに読み直しになるため）
     e.waitUntil(c.put(url, new Response(buf)).catch(function () { /* 端末の空きが無いときは、覚えずに使う */ }));
