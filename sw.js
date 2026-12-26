@@ -69,7 +69,7 @@ async function prune(files) {   // 使わなくなった古いファイルを、
   for (const q of await c.keys()) { if (!use.has(q.url)) { await c.delete(q); } }
 }
 
-async function serve(path, isPage) {
+async function serve(path, isPage, e) {
   const s = await ready(isPage);
   if (!s) { return isPage ? Response.redirect(ROOT + '?back=' + (why || 'S0'), 302) : new Response('', { status: 403 }); }
   const f = s.files[path];
@@ -82,7 +82,8 @@ async function serve(path, isPage) {
     if (!r.ok) { return new Response('', { status: r.status === 404 ? 503 : r.status }); }
     const buf = await r.arrayBuffer();
     body = await unseal(s.key, buf, f[2]);
-    c.put(url, new Response(buf)).catch(function () { /* 端末の空きが無いときは、覚えずに使う */ });
+    // 覚え終わるまで、この係を眠らせない（途中で止まると、次に開いたときに読み直しになるため）
+    e.waitUntil(c.put(url, new Response(buf)).catch(function () { /* 端末の空きが無いときは、覚えずに使う */ }));
   }
   return new Response(body, { headers: { 'Content-Type': f[1], 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
 }
@@ -93,7 +94,7 @@ self.addEventListener('fetch', function (e) {
   let path = decodeURIComponent((u.origin + u.pathname).slice(ROOT.length));
   if (!/^(app|data|tiles)\//.test(path)) { return; }
   if (path === 'app/') { path = 'app/index.html'; }
-  e.respondWith(serve(path, e.request.mode === 'navigate').catch(function (err) {
+  e.respondWith(serve(path, e.request.mode === 'navigate', e).catch(function (err) {
     console.error('sealed', path, err);
     return e.request.mode === 'navigate' ? new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><p style="font-family:sans-serif;padding:24px">うまく開けませんでした。電波の良い所で、<a href="' + ROOT + '">もう一度開いてください</a>。</p>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }) : new Response('', { status: 503 });
   }));
