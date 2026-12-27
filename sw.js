@@ -7,7 +7,9 @@ let now = null, loading = null, why = '';   // now：{ key, files, list }。why�
 self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });
 
-async function getKey() {
+const rest = function (ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); };
+function getKey() { return readKey().catch(function () { return rest(300).then(readKey); }); }   // スマホでは、端末の中の読み取りがたまに失敗するので、1回だけやり直す
+async function readKey() {
   const raw = await new Promise(function (ok, ng) {
     const r = indexedDB.open('sealed-map', 1);
     r.onupgradeneeded = function () { r.result.createObjectStore('keys'); };
@@ -21,6 +23,19 @@ async function unseal(key, buf, gz) {
   return gz ? new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer() : plain;
 }
 const blobUrl = function (name) { return ROOT + 'b/' + name.slice(0, 2) + '/' + name; };
+// 暗号のままのファイルを取ってくる。電波が一瞬途切れただけなら、1回だけやり直す（取りやめたときと、置いていないときは、やり直さない）
+async function grab(url, signal) {
+  for (let n = 0; ; n++) {
+    let bad = 0;
+    try {
+      const r = await fetch(url, { cache: 'no-store', signal: signal });
+      if (r.ok) { return await r.arrayBuffer(); }
+      bad = r.status;
+    } catch (err) { if (n || (signal && signal.aborted)) { throw err; } }
+    if (n || (bad && bad < 500 && bad !== 429)) { throw new Error('status ' + bad); }
+    await rest(600);
+  }
+}
 const wait = function (ms) { return new Promise(function (ok, ng) { setTimeout(function () { ng(new Error('timeout')); }, ms); }); };
 
 // ファイルの一覧。画面を開くとき（fresh）は新しい一覧があるか確かめ、つながらないときは覚えている一覧を使う
@@ -35,9 +50,7 @@ async function load(fresh) {
       if (r.ok) {
         const text = await r.text(), next = JSON.parse(text);
         if (!lock || next.list !== lock.list) {
-          const m = await fetch(blobUrl(next.list), { cache: 'no-store' });
-          if (!m.ok) { throw new Error('list ' + m.status); }
-          const buf = await m.arrayBuffer();
+          const buf = await grab(blobUrl(next.list));
           let files;
           try { files = JSON.parse(new TextDecoder().decode(await unseal(key, buf, true))); } catch (e) { why = 'S2'; return null; }   // 合い言葉が変わった → 入口へ
           await state.put(ROOT + 'list', new Response(buf)); await state.put(ROOT + 'lock.json', new Response(text));
@@ -76,21 +89,21 @@ async function serve(path, isPage, e) {
   if (!s) { return isPage ? Response.redirect(ROOT + '?back=' + (why || 'S0'), 302) : new Response('', { status: 403 }); }
   const f = s.files[path];
   if (!f) { return new Response('', { status: 404 }); }
-  const url = blobUrl(f[0]), c = await caches.open(FILES), hit = await c.match(url);
+  const url = blobUrl(f[0]);
+  let c = null, hit = null;
+  try { c = await caches.open(FILES); hit = await c.match(url); } catch (err) { /* 覚え書きを読めないときは、通信で取ってくる */ }
   let body = null;
-  if (hit) { try { body = await unseal(s.key, await hit.arrayBuffer(), f[2]); } catch (e) { await c.delete(url); } }
+  if (hit) { try { body = await unseal(s.key, await hit.arrayBuffer(), f[2]); } catch (err) { await c.delete(url).catch(function () { }); } }
   if (!body) {
     const one = new AbortController(), video = path.startsWith('data/video/');
     if (video) { partsNow.set(path, one); }
     let buf;
     try {
-      const r = await fetch(url, { cache: 'no-store', signal: one.signal });
-      if (!r.ok) { return new Response('', { status: r.status === 404 ? 503 : r.status }); }
-      buf = await r.arrayBuffer();
+      buf = await grab(url, one.signal);
     } finally { if (partsNow.get(path) === one) { partsNow.delete(path); } }
     body = await unseal(s.key, buf, f[2]);
     // 覚え終わるまで、この係を眠らせない（途中で止まると、次に開いたときに読み直しになるため）
-    e.waitUntil(c.put(url, new Response(buf)).catch(function () { /* 端末の空きが無いときは、覚えずに使う */ }));
+    if (c) { e.waitUntil(c.put(url, new Response(buf)).catch(function () { /* 端末の空きが無いときは、覚えずに使う */ })); }
   }
   return new Response(body, { headers: { 'Content-Type': f[1], 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
 }
